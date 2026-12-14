@@ -2531,6 +2531,11 @@ function crConS(ses,fn){
   S=ses; _dtAlcanceForzado={todo:true,inc:()=>true,nombre:'todo el día'};
   try{ return fn(); } finally { S=prev; _dtAlcanceForzado=pa; }
 }
+// Número del cruce para mostrar: el del nombre del archivo (3_..., 4_...) si todos lo tienen y no se repite; si no, su posición
+function crNum(i){
+  const ns=CR.cruces.map(c=>{ const m=c.archivo.match(/^(\d+)/); return m?+m[1]:null; });
+  return ns.every(x=>x!=null)&&new Set(ns).size===ns.length?ns[i]:i+1;
+}
 function crNombre(c){ return (c.ses.gen&&c.ses.gen.inter)||c.archivo.replace(/\.json$/i,''); }
 function crAccNom(c,id){ const a=c.ses.accesos.find(x=>x.id===id); return a?a.label:(id||'—'); }
 function crSesiones(){ return CR.vista==='aj'&&CR.aj?CR.aj:CR.cruces.map(c=>c.ses); }
@@ -2653,7 +2658,7 @@ function crFijarHP(){
   const n=CR.cruces.length;
   if(n<2){ notify('<i class="fa-solid fa-circle-info"></i> Carga al menos dos cruces.',4000); return; }
   if(!CR.aj){ CR.aj=CR.cruces.map(c=>JSON.parse(JSON.stringify(c.ses))); CR.log=[]; CR.avisos=[]; }
-  const p=CR.principal, nom=k=>`Cruce ${k+1} (${crNombre(CR.cruces[k])})`;
+  const p=CR.principal, nom=k=>`Cruce ${crNum(k)} (${crNombre(CR.cruces[k])})`;
   const hpP=crConS(CR.aj[p],()=>{ calcularHPestado(); return S.hpGlobal.map(h=>({row:h.row,hora:h.hora})); });
   CR.avisos=CR.avisos.filter(a=>!a.startsWith('HP:'));
   let dib=0;
@@ -2674,48 +2679,73 @@ function crFijarHP(){
   notify(`<i class="fa-solid fa-thumbtack"></i> Hora punta del principal fijada en todos los cruces${dib?` (se actualizó el flujograma de ${dib})`:''}.`,4500);
   document.getElementById('cr-res').scrollIntoView({behavior:'smooth',block:'start'});
 }
-function crRestar(base,resta){
-  // base − resta, por intervalo y vehículo, dentro del rango con datos de base; los negativos quedan en 0
-  const filas=Object.keys(base).map(Number).sort((a,b)=>a-b), out={}; let falta=0; const neg=[];
-  if(filas.length) for(let ii=filas[0];ii<=filas[filas.length-1];ii++){
-    const ns=new Set([...Object.keys(base[ii]||{}),...Object.keys(resta[ii]||{})]);
-    ns.forEach(n=>{ const v=((base[ii]||{})[n]||0)-((resta[ii]||{})[n]||0);
-      if(v>0) (out[ii]=out[ii]||{})[n]=v; else if(v<0){ falta-=v; if(!neg.includes(ii)) neg.push(ii); } });
-  }
-  return {bloque:out,falta,neg};
-}
 function crCuadrar(){
   const n=CR.cruces.length;
   if(n<2){ notify('<i class="fa-solid fa-circle-info"></i> Carga al menos dos cruces.',4000); return; }
   const p=CR.principal, aj=CR.cruces.map(c=>JSON.parse(JSON.stringify(c.ses))), log=[], avisos=[];
   const v=(()=>{ const vv=CR.vista; CR.vista='orig'; const r=crVentana(); CR.vista=vv; return r; })();
-  const nom=k=>`Cruce ${k+1} (${crNombre(CR.cruces[k])})`;
-  // Pone en el movimiento m del acceso acc del cruce k el bloque indicado (todo el día)
-  const fijar=(k,acc,m,r,sentido)=>crConS(aj[k],()=>{
-    const veh=dtVehActivos(), D=S.datos[acc]||(S.datos[acc]={});
-    const antes=crSumaVent(dtBloqueMov(acc,m),v);
-    const fuera=new Set(); Object.values(r.bloque).forEach(f=>Object.keys(f).forEach(x=>{ if(!veh.includes(x)) fuera.add(x); }));
-    Object.keys(D).forEach(ii=>veh.forEach(x=>{ delete D[ii][`${m}__${x}`]; }));
-    Object.keys(r.bloque).forEach(ii=>veh.forEach(x=>{ const val=r.bloque[ii][x]||0; if(val) (D[ii]||(D[ii]={}))[`${m}__${x}`]=val; }));
-    const despues=crSumaVent(dtBloqueMov(acc,m),v);
-    log.push({k,acc,m,sentido,antes,despues,dia:dtTotalBloque(dtBloqueMov(acc,m))});
-    if(r.neg.length) avisos.push(`${nom(k)}, mov. ${m}: en ${r.neg.length} intervalo(s) la resta dio negativo (faltan ${r.falta} veh) y se dejó 0. Revisa: ${r.neg.slice(0,6).map(ii=>INTERVALS[ii].slice(0,5)).join(', ')}${r.neg.length>6?'…':''}.`);
-    if(fuera.size) avisos.push(`${nom(k)}: no tiene activos estos vehículos y no se copiaron: ${[...fuera].join(', ')}.`);
-  });
-  const sumar=(ses,lista)=>crConS(ses,()=>{ const b={}; lista.forEach(o=>dtSumarEn(b,dtBloqueMov(o.acc,o.m))); return b; });
-  // paso: en el cruce k, el directo que entra por "acc" y sale por "dst"
+  const nom=k=>`Cruce ${crNum(k)} (${crNombre(CR.cruces[k])})`;
+  // Reparte "total" entre los valores de G en proporción a ellos (enteros, sumando exacto)
+  const repartir=(G,total)=>{
+    const sg=G.reduce((a,b)=>a+b,0); if(!sg) return G.map(()=>0);
+    const base=G.map(g=>g*total/sg), out=base.map(Math.floor);
+    base.map((b,j)=>[b-out[j],j]).sort((a,b)=>b[0]-a[0]).slice(0,total-out.reduce((a,b)=>a+b,0)).forEach(([,j])=>out[j]++);
+    return out;
+  };
+  const hhmm=ii=>INTERVALS[ii].slice(0,5);
+  const lista=(o,max=6)=>{ const ks=Object.keys(o).map(Number).sort((a,b)=>a-b); return ks.slice(0,max).map(ii=>`${hhmm(ii)} (−${o[ii]})`).join(', ')+(ks.length>max?'…':''); };
+  // paso: en el cruce k, el directo que entra por "acc" y sale por "dst".
+  // La troncal manda: el directo es lo que llega del vecino (base) menos los giros. Si los giros superan
+  // lo que llega, se recortan esos giros (por tipo de vehículo, en proporción) y el directo queda en 0.
+  // Solo se tocan los intervalos en que este cruce y el vecino tienen conteo.
   const paso=(k,acc,dst,base,modo,sentido)=>{
     const C=CR.cruces[k];
     if(!acc||!dst){ avisos.push(`${nom(k)}: falta indicar los brazos de la troncal.`); return; }
     const m=crDirecto(aj[k],acc,dst);
     if(m===undefined){ avisos.push(`${nom(k)}: el acceso ${crAccNom(C,acc)} no tiene un movimiento directo hacia ${crAccNom(C,dst)} (actívalo en Config). No se ajustó ese sentido.`); return; }
-    let otros;
-    if(modo==='adelante'){   // entra todo lo que salió del cruce anterior: directo = lo copiado − giros que salen de la troncal
-      otros=crConS(aj[k],()=>S.accesos.find(a=>a.id===acc).movs.filter(x=>x!==m).map(x=>({acc,m:x})));
-    } else {                 // sale lo que debe entrar al siguiente: directo = lo copiado − giros que entran a la troncal
-      otros=crConS(aj[k],()=>dtMovsHacia(dst).filter(o=>!(o.acc===acc&&String(o.m)===String(m))));
-    }
-    fijar(k,acc,m,crRestar(base,sumar(aj[k],otros)),sentido);
+    crConS(aj[k],()=>{
+      // 1) Vehículos que vienen por la troncal y este cruce no tenía activos: se activan
+      const nuevos=new Set();
+      Object.values(base).forEach(f=>Object.keys(f).forEach(x=>{ if(f[x]>0&&!dtVehActivos().includes(x)) nuevos.add(x); }));
+      nuevos.forEach(x=>{
+        const vv=S.vehiculos.find(z=>z.n===x);
+        if(vv) vv.ok=true;
+        else S.vehiculos.push(Object.assign({ucp:1,tipo:'Privado'},DEFAULT_VEH.find(z=>z.n===x)||{},{n:x,ok:true}));
+      });
+      if(nuevos.size) avisos.push(`${nom(k)}: se activaron ${[...nuevos].join(', ')}, que vienen por la troncal.`);
+      // 2) Giros que se restan del directo
+      const otros=modo==='adelante'
+        ? S.accesos.find(a=>a.id===acc).movs.filter(x=>x!==m).map(x=>({acc,m:x}))          // giros que salen de la troncal
+        : dtMovsHacia(dst).filter(o=>!(o.acc===acc&&String(o.m)===String(m)));             // giros que entran a la troncal
+      const veh=dtVehActivos(), D=S.datos;
+      const antes=crSumaVent(dtBloqueMov(acc,m),v);
+      const contado=ii=>S.accesos.some(a=>a.activo&&Object.values(((D[a.id]||{})[ii])||{}).some(x=>x>0));
+      const recortes={}, sinConteo=[];
+      Object.keys(base).map(Number).sort((a,b)=>a-b).forEach(ii=>{
+        const bt=Object.values(base[ii]||{}).reduce((a,b)=>a+b,0);
+        if(!bt) return;                                    // el vecino no tiene conteo: no se toca
+        if(!contado(ii)){ sinConteo.push(ii); return; }    // este cruce no tiene conteo: no se inventa
+        const F=D[acc]||(D[acc]={}), fila=F[ii]||(F[ii]={});
+        veh.forEach(x=>{
+          const B=(base[ii]||{})[x]||0, k2=`__${x}`;
+          const G=otros.map(o=>(((D[o.acc]||{})[ii])||{})[o.m+k2]||0);
+          let sg=G.reduce((a,b)=>a+b,0);
+          if(sg>B){
+            const nv=repartir(G,B);
+            otros.forEach((o,j)=>{ if(nv[j]===G[j]) return;
+              const R=D[o.acc][ii]; if(nv[j]>0) R[o.m+k2]=nv[j]; else delete R[o.m+k2];
+              const rc=recortes[o.m]||(recortes[o.m]={}); rc[ii]=(rc[ii]||0)+G[j]-nv[j]; });
+            sg=B;
+          }
+          if(B-sg>0) fila[m+k2]=B-sg; else delete fila[m+k2];
+        });
+      });
+      const despues=crSumaVent(dtBloqueMov(acc,m),v);
+      log.push({k,acc,m,sentido,antes,despues,dia:dtTotalBloque(dtBloqueMov(acc,m))});
+      Object.keys(recortes).forEach(g=>{ const tot=Object.values(recortes[g]).reduce((a,b)=>a+b,0);
+        avisos.push(`${nom(k)}, giro ${g}: se recortaron ${tot} veh porque superaba lo que llega por la troncal (${sentido}). Revisa: ${lista(recortes[g])}. Si en un intervalo el recorte es grande, puede que el cruce vecino no se haya contado completo ahí.`); });
+      if(sinConteo.length) avisos.push(`${nom(k)}, mov. ${m}: no se llenó en ${sinConteo.length} intervalo(s) porque este cruce no tiene conteo ahí: ${sinConteo.slice(0,6).map(hhmm).join(', ')}${sinConteo.length>6?'…':''}.`);
+    });
   };
   const C=CR.cruces;
   const s1=`${crAccNom(C[0],C[0].prev)} → ${crAccNom(C[0],C[0].next)}`, s2=`${crAccNom(C[0],C[0].next)} → ${crAccNom(C[0],C[0].prev)}`;
@@ -2771,7 +2801,7 @@ function crRenderLista(){
     const ubic=c.lat!=null?`<span class="cr-chip cr-gris"><i class="fa-solid fa-location-dot"></i> ${c.geo?'Ubicado':'Ubicado a mano'}</span>`:`<span class="cr-chip cr-warn">Sin ubicación</span> <button class="cr-link" onclick="crUbicar(${i})">Ubicar en el mapa</button>`;
     return `<div class="cr-fila ${i===CR.principal?'ppal':''}">
       <div class="cr-fila-top">
-        <span class="cr-num">${i+1}</span>
+        <span class="cr-num">${crNum(i)}</span>
         <span class="cr-nom" title="${c.archivo}">${crNombre(c)}</span>
         <button class="cr-btn-ppal ${i===CR.principal?'on':''}" onclick="crPrincipal(${i})">${i===CR.principal?'<i class="fa-solid fa-star"></i> Principal':'Hacer principal'}</button>
         <button class="cr-ico" title="Subir" onclick="crMover(${i},-1)" ${i===0?'disabled':''}><i class="fa-solid fa-arrow-up"></i></button>
@@ -2780,8 +2810,8 @@ function crRenderLista(){
       </div>
       <div class="cr-fila-cuerpo"><div class="cr-fila-info">
       <div class="cr-fila-det">
-        <label>${i>0?'Llega del cruce '+i:'Brazo de inicio'}: <select onchange="crSetConex(${i},'prev',this.value)">${ops(c.prev)}</select></label>
-        <label>${i<n-1?'Sigue al cruce '+(i+2):'Brazo de salida final'}: <select onchange="crSetConex(${i},'next',this.value)">${ops(c.next)}</select></label>
+        <label>${i>0?'Llega del cruce '+crNum(i-1):'Brazo de inicio'}: <select onchange="crSetConex(${i},'prev',this.value)">${ops(c.prev)}</select></label>
+        <label>${i<n-1?'Sigue al cruce '+crNum(i+1):'Brazo de salida final'}: <select onchange="crSetConex(${i},'next',this.value)">${ops(c.next)}</select></label>
         ${ubic}
       </div>
       <div class="cr-fila-det">${tron}</div>
@@ -2804,7 +2834,7 @@ function crRenderTabla(){
   const filas=crTramos().map(r=>{
     const pct=r.est.pct==null?'—':(r.est.pct>0?'+':'')+r.est.pct.toFixed(1).replace('.0','')+' %';
     const iv=r.total?(r.malos?`<span class="cr-chip ${r.malos===r.total?'cr-bad':'cr-warn'}">${r.total-r.malos} de ${r.total}</span>`:`<span class="cr-chip cr-ok">Todos</span>`):'—';
-    return `<tr><td>${r.k===0?`${r.i+1} → ${r.i+2}`:`${r.i+2} → ${r.i+1}`}</td>
+    return `<tr><td>${r.k===0?`${crNum(r.i)} → ${crNum(r.i+1)}`:`${crNum(r.i+1)} → ${crNum(r.i)}`}</td>
       <td>${crAccNom(r.X,r.desde)} → ${crAccNom(r.X,r.brazo)}</td>
       <td class="n">${r.sale}</td><td class="n">${r.entra}</td><td class="n">${pct}</td>
       <td><span class="cr-chip ${r.est.cls}">${r.est.txt}</span></td><td>${iv}</td></tr>`;
@@ -2817,14 +2847,14 @@ function crRenderRes(){
   el.style.display='';
   const v=(()=>{ const vv=CR.vista; CR.vista='orig'; const r=crVentana(); CR.vista=vv; return r; })();
   const filas=CR.log.slice().sort((a,b)=>a.k-b.k).map(l=>{ const c=CR.cruces[l.k];
-    return `<tr><td>${l.k+1} · ${crNombre(c)}</td><td>${l.sentido}</td><td>${crAccNom(c,l.acc)} · ${l.m}</td><td class="n">${l.antes}</td><td class="n">${l.antes===l.despues?'<span class="cr-chip cr-gris">Sin cambio</span>':`<b>${l.despues}</b>`}</td><td class="n">${l.dia}</td><td><button class="cr-link" onclick="crDescargar(${l.k})"><i class="fa-solid fa-download"></i> ${crNombreAjustado(l.k)}</button></td></tr>`; }).join('');
+    return `<tr><td>${crNum(l.k)} · ${crNombre(c)}</td><td>${l.sentido}</td><td>${crAccNom(c,l.acc)} · ${l.m}</td><td class="n">${l.antes}</td><td class="n">${l.antes===l.despues?'<span class="cr-chip cr-gris">Sin cambio</span>':`<b>${l.despues}</b>`}</td><td class="n">${l.dia}</td><td><button class="cr-link" onclick="crDescargar(${l.k})"><i class="fa-solid fa-download"></i> ${crNombreAjustado(l.k)}</button></td></tr>`; }).join('');
   const sinCambio=CR.cruces.map((c,k)=>k).filter(k=>!CR.log.some(l=>l.k===k));
   const soloHP=CR.hpFijada&&!CR.log.length;   // solo se fijó la hora punta, sin cuadrar
   el.innerHTML=`<div class="cr-card-head"><div><div class="card-title">${soloHP?'Hora punta fijada':'Resultado del ajuste'}</div>
       <div class="cr-sub">${soloHP?'Los conteos no cambian: solo se fijó la misma hora punta en todos los cruces. Descarga los archivos y ábrelos en AforoCore.':`Movimientos de la troncal que se llenaron o corrigieron. Valores de la hora ${v?INTERVALS[v.ini].slice(0,5)+'–'+INTERVALS[v.fin].slice(-5):''}; se ajustó todo el día, cada 15 min y por vehículo.`}</div></div>
       <button class="btn" onclick="crDescargarTodos()"><i class="fa-solid fa-file-zipper"></i> Descargar todos (.zip)</button></div>
     ${filas?`<div class="cr-tabla-wrap"><table class="cr-tabla"><thead><tr><th>Cruce</th><th>Sentido</th><th>Acceso · mov.</th><th class="n">Antes</th><th class="n">Después</th><th class="n">Todo el día</th><th>Archivo</th></tr></thead><tbody>${filas}</tbody></table></div>`:soloHP?'':'<div class="cr-vacio">No se cambió ningún movimiento.</div>'}
-    ${(soloHP?[]:sinCambio).map(k=>`<div class="cr-aviso info"><i class="fa-solid fa-circle-info"></i><span>Cruce ${k+1} (${crNombre(CR.cruces[k])}) ${k===CR.principal?'es el principal: ':''}no cambia. <button class="cr-link" onclick="crDescargar(${k})">Descargar igual</button></span></div>`).join('')}
+    ${(soloHP?[]:sinCambio).map(k=>`<div class="cr-aviso info"><i class="fa-solid fa-circle-info"></i><span>Cruce ${crNum(k)} (${crNombre(CR.cruces[k])}) ${k===CR.principal?'es el principal: ':''}no cambia. <button class="cr-link" onclick="crDescargar(${k})">Descargar igual</button></span></div>`).join('')}
     ${CR.hpFijada?`<div class="cr-aviso info"><i class="fa-solid fa-thumbtack"></i><span>Hora punta fijada en todos los cruces: <b>${CR.hpFijada.join(' · ')}</b>. Al abrir cada archivo, Resultados muestra esa hora (marcada como <b>Fijada</b>); se puede volver a la automática desde ahí.</span></div>`:''}
     ${CR.avisos.map(a=>`<div class="cr-aviso"><i class="fa-solid fa-triangle-exclamation"></i><span>${a.replace(/^HP: /,'')}</span></div>`).join('')}
     <div class="cr-aviso info"><i class="fa-solid fa-lightbulb"></i><span>Abre cada archivo ajustado en AforoCore y aprieta <b>Calcular HP</b>; al entrar al Editor, el dibujo toma los números nuevos.</span></div>`;
@@ -2849,11 +2879,11 @@ function crRenderMapa(){
     for(let i=0;i<CR.cruces.length-1;i++){ const a=CR.cruces[i], b=CR.cruces[i+1]; if(a.lat==null||b.lat==null) continue;
       L.polyline([[a.lat,a.lon],[b.lat,b.lon]],{color:CR_COLOR[peor[i]||'gris'],weight:7,opacity:.85}).addTo(crCapa); }
     loc.forEach(({c,i})=>{
-      const mk=L.marker([c.lat,c.lon],{icon:L.divIcon({className:'',html:`<div class="cr-mk ${i===CR.principal?'ppal':''}">${i+1}</div>`,iconSize:[30,30],iconAnchor:[15,15]})})
-        .bindTooltip(`${i+1} · ${crNombre(c)}`).addTo(crCapa);
+      const mk=L.marker([c.lat,c.lon],{icon:L.divIcon({className:'',html:`<div class="cr-mk ${i===CR.principal?'ppal':''}">${crNum(i)}</div>`,iconSize:[30,30],iconAnchor:[15,15]})})
+        .bindTooltip(`${crNum(i)} · ${crNombre(c)}`).addTo(crCapa);
       const div=document.createElement('div'); div.className='cr-pop';
       const tiene=crTieneDibujo(c.ses);
-      div.innerHTML=`<b>${i+1} · ${crNombre(c)}</b>${tiene?'<img alt="Dibujo del cruce" title="Ver en grande">':'<div class="cr-sub">Este cruce no tiene dibujo en el Editor.</div>'}`+
+      div.innerHTML=`<b>${crNum(i)} · ${crNombre(c)}</b>${tiene?'<img alt="Dibujo del cruce" title="Ver en grande">':'<div class="cr-sub">Este cruce no tiene dibujo en el Editor.</div>'}`+
         (tiene?`<button class="cr-link"><i class="fa-solid fa-magnifying-glass-plus"></i> Ver en grande</button>`:'');
       div.querySelectorAll('img,button').forEach(b=>b.onclick=()=>{ crMapa.closePopup(); crVerDibujo(i); });
       mk.bindPopup(div,{maxWidth:300,minWidth:264});
@@ -2949,7 +2979,7 @@ function crDibVista(v){ if(v==='aj'&&!CR.aj) return; crDib.vista=v; crPintarViso
 function crCerrarDibujo(){ document.getElementById('cr-dib-ov').classList.remove('show'); }
 function crPintarVisor(){
   const {k,vista}=crDib, C=CR.cruces[k], n=CR.cruces.length, v=crVentanaOrig();
-  document.getElementById('cr-dib-titulo').textContent=`${k+1} · ${crNombre(C)}`;
+  document.getElementById('cr-dib-titulo').textContent=`${crNum(k)} · ${crNombre(C)}`;
   document.getElementById('cr-dib-sub').innerHTML=(k===CR.principal?'<b>Cruce principal</b> · ':'')+
     (v?`Valores de ${INTERVALS[v.ini].slice(0,5)}–${INTERVALS[v.fin].slice(-5)} (turno ${TURNO_NAMES[CR.turno]}), la hora punta del cruce principal`:`Sin hora punta en el turno ${TURNO_NAMES[CR.turno]}`);
   document.getElementById('cr-dib-seg').style.display=CR.aj?'':'none';
