@@ -908,6 +908,7 @@ html[data-tema="oscuro"] .apexcharts-toolbar svg{fill:var(--g-texto-2)}
 .cr-drop i{font-size:22px;color:var(--g-azul)}
 .cr-drop b{color:var(--g-texto);font-weight:500}
 .cr-ajustes{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px}
+.hp-fija-sel{width:100%;font-family:inherit;font-size:12px;height:30px;padding:0 6px;margin-bottom:10px;border:1px solid var(--g-borde);border-radius:8px;background:var(--g-campo);color:var(--g-texto)}
 .cr-campo{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:500;color:var(--text-sec)}
 .cr-campo select,.cr-fila-det select{font-family:inherit;font-size:13px;height:34px;padding:0 8px;border:1px solid var(--g-borde);border-radius:8px;background:var(--g-campo);color:var(--g-texto)}
 .cr-fila-det select{height:28px;font-size:12px}
@@ -1572,6 +1573,7 @@ html[data-tema="oscuro"] .apexcharts-toolbar svg{fill:var(--g-texto-2)}
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <div class="cr-seg" id="cr-seg" style="display:none"><button id="cr-v-orig" onclick="crVista('orig')">Original</button><button id="cr-v-aj" onclick="crVista('aj')">Ajustado</button></div>
         <button class="btn btn-blue" id="cr-btn-cuadrar" onclick="crCuadrar()"><i class="fa-solid fa-scale-balanced"></i> Cuadrar corredor</button>
+        <button class="btn" id="cr-btn-hp" onclick="crFijarHP()" title="Fija en todos los cruces la hora punta del cruce principal, en cada turno"><i class="fa-solid fa-thumbtack"></i> Usar esta hora en todos</button>
       </div>
     </div>
     <div id="cr-tabla"></div>
@@ -1852,6 +1854,7 @@ let S = {
   hp:{},
   flujo:{img:null,pins:{},mapeo:{}},
   salidas:{},   // salida elegida a mano por movimiento: {"33":"N"}; si falta, se usa la sugerida
+  hpFija:{},    // hora punta fijada a mano por turno: {"1":35} = fila del último cuarto de la hora; si falta, se calcula sola
 };
 // Copia del estado inicial: sirve para completar sesiones a las que les falte alguna parte
 // (por ejemplo, un JSON con datos pero sin hora punta calculada). Antes eso impedía cargarlas.
@@ -2605,7 +2608,7 @@ function crVentana(){
   const p=CR.cruces[CR.principal]; if(!p) return null;
   const ses=crSesiones()[CR.principal], t=CR.turno;
   const hg=ses.hpGlobal&&ses.hpGlobal[t];
-  if(CR.vista==='orig'&&hg&&hg.row>=3) return {ini:hg.row-3,fin:hg.row};
+  if(hg&&hg.row>=3&&(CR.vista==='orig'||hg.fija)) return {ini:hg.row-3,fin:hg.row};
   return crConS(ses,()=>{
     let best=-1,bv=-1;
     for(let ii=3;ii<INTERVALS.length;ii++){
@@ -2644,7 +2647,28 @@ function crTramos(){
 }
 
 // ── Cuadrar (sobre copias; los archivos originales no se tocan) ──
-function crLimpiarAjuste(){ CR.aj=null; CR.vista='orig'; CR.log=[]; CR.avisos=[]; }
+function crLimpiarAjuste(){ CR.aj=null; CR.vista='orig'; CR.log=[]; CR.avisos=[]; CR.hpFijada=null; }
+// Fija en todos los cruces la hora punta del principal (cada turno), sobre copias; se descargan igual que los ajustados
+function crFijarHP(){
+  const n=CR.cruces.length;
+  if(n<2){ notify('<i class="fa-solid fa-circle-info"></i> Carga al menos dos cruces.',4000); return; }
+  if(!CR.aj){ CR.aj=CR.cruces.map(c=>JSON.parse(JSON.stringify(c.ses))); CR.log=[]; CR.avisos=[]; }
+  const p=CR.principal, nom=k=>`Cruce ${k+1} (${crNombre(CR.cruces[k])})`;
+  const hpP=crConS(CR.aj[p],()=>{ calcularHPestado(); return S.hpGlobal.map(h=>({row:h.row,hora:h.hora})); });
+  CR.avisos=CR.avisos.filter(a=>!a.startsWith('HP:'));
+  CR.aj.forEach((ses,k)=>crConS(ses,()=>{
+    S.hpFija={};
+    hpP.forEach((h,t)=>{ if(h.row>=3) S.hpFija[t]=h.row; });
+    calcularHPestado();
+    hpP.forEach((h,t)=>{ if(h.row>=3&&S.turnos[t]?.activo!==false&&!(S.hpGlobal[t]&&S.hpGlobal[t].fija))
+      CR.avisos.push(`HP: ${nom(k)}: la hora ${h.hora} no cabe en su turno ${TURNO_NAMES[t]} (revisa el horario del turno en Config); ahí quedó la hora automática.`); });
+  }));
+  CR.hpFijada=hpP.map((h,t)=>h.row>=3?`${TURNO_NAMES[t]} ${h.hora}`:null).filter(Boolean);
+  CR.vista='aj';
+  crRender();
+  notify('<i class="fa-solid fa-thumbtack"></i> Hora punta del principal fijada en todos los cruces.',4000);
+  document.getElementById('cr-res').scrollIntoView({behavior:'smooth',block:'start'});
+}
 function crRestar(base,resta){
   // base − resta, por intervalo y vehículo, dentro del rango con datos de base; los negativos quedan en 0
   const filas=Object.keys(base).map(Number).sort((a,b)=>a-b), out={}; let falta=0; const neg=[];
@@ -2696,12 +2720,12 @@ function crCuadrar(){
   // Sentido 2 (en el orden n → 1)
   for(let k=p-1;k>=0;k--) paso(k,C[k].next,C[k].prev,crSalida(aj[k+1],C[k+1].prev),'adelante',s2);
   for(let k=p+1;k<n;k++) paso(k,C[k].next,C[k].prev,crEntrada(aj[k-1],C[k-1].next),'atras',s2);
-  CR.aj=aj; CR.log=log; CR.avisos=avisos; CR.vista='aj';
+  CR.aj=aj; CR.log=log; CR.avisos=avisos; CR.vista='aj'; CR.hpFijada=null;
   crRender();
   document.getElementById('cr-res').scrollIntoView({behavior:'smooth',block:'start'});
 }
 function crVista(v){ if(v==='aj'&&!CR.aj) return; CR.vista=v; crRender(); }
-function crNombreAjustado(k){ return CR.cruces[k].archivo.replace(/\.json$/i,'')+'_ajustado.json'; }
+function crNombreAjustado(k){ return CR.cruces[k].archivo.replace(/(_ajustado)?\.json$/i,'')+'_ajustado.json'; }
 function crJSON(k){ return JSON.stringify(CR.aj[k],null,2); }
 function crDescargar(k){
   const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([crJSON(k)],{type:'application/json'}));
@@ -2768,6 +2792,7 @@ function crRenderTabla(){
   const seg=document.getElementById('cr-seg'); seg.style.display=CR.aj?'':'none';
   document.getElementById('cr-v-orig').className=CR.vista==='orig'?'on':''; document.getElementById('cr-v-aj').className=CR.vista==='aj'?'on':'';
   document.getElementById('cr-btn-cuadrar').disabled=CR.cruces.length<2;
+  document.getElementById('cr-btn-hp').disabled=CR.cruces.length<2;
   if(CR.cruces.length<2){ el.innerHTML='<div class="cr-vacio"><i class="fa-solid fa-arrows-left-right"></i>Carga al menos dos cruces para revisar la continuidad.</div>'; sub.textContent='Lo que sale de un cruce comparado con lo que entra al siguiente.'; return; }
   const v=crVentana(), t=CR.turno;
   sub.innerHTML=v?`Hora punta del cruce principal, turno ${TURNO_NAMES[t]}: <b>${INTERVALS[v.ini].slice(0,5)}–${INTERVALS[v.fin].slice(-5)}</b>. La misma hora para todos los cruces.`+(CR.vista==='aj'?' <b>Vista: datos ajustados.</b>':''):`El cruce principal no tiene datos en el turno ${TURNO_NAMES[t]}.`;
@@ -2789,12 +2814,14 @@ function crRenderRes(){
   const filas=CR.log.slice().sort((a,b)=>a.k-b.k).map(l=>{ const c=CR.cruces[l.k];
     return `<tr><td>${l.k+1} · ${crNombre(c)}</td><td>${l.sentido}</td><td>${crAccNom(c,l.acc)} · ${l.m}</td><td class="n">${l.antes}</td><td class="n">${l.antes===l.despues?'<span class="cr-chip cr-gris">Sin cambio</span>':`<b>${l.despues}</b>`}</td><td class="n">${l.dia}</td><td><button class="cr-link" onclick="crDescargar(${l.k})"><i class="fa-solid fa-download"></i> ${crNombreAjustado(l.k)}</button></td></tr>`; }).join('');
   const sinCambio=CR.cruces.map((c,k)=>k).filter(k=>!CR.log.some(l=>l.k===k));
-  el.innerHTML=`<div class="cr-card-head"><div><div class="card-title">Resultado del ajuste</div>
-      <div class="cr-sub">Movimientos de la troncal que se llenaron o corrigieron. Valores de la hora ${v?INTERVALS[v.ini].slice(0,5)+'–'+INTERVALS[v.fin].slice(-5):''}; se ajustó todo el día, cada 15 min y por vehículo.</div></div>
+  const soloHP=CR.hpFijada&&!CR.log.length;   // solo se fijó la hora punta, sin cuadrar
+  el.innerHTML=`<div class="cr-card-head"><div><div class="card-title">${soloHP?'Hora punta fijada':'Resultado del ajuste'}</div>
+      <div class="cr-sub">${soloHP?'Los conteos no cambian: solo se fijó la misma hora punta en todos los cruces. Descarga los archivos y ábrelos en AforoCore.':`Movimientos de la troncal que se llenaron o corrigieron. Valores de la hora ${v?INTERVALS[v.ini].slice(0,5)+'–'+INTERVALS[v.fin].slice(-5):''}; se ajustó todo el día, cada 15 min y por vehículo.`}</div></div>
       <button class="btn" onclick="crDescargarTodos()"><i class="fa-solid fa-file-zipper"></i> Descargar todos (.zip)</button></div>
-    ${filas?`<div class="cr-tabla-wrap"><table class="cr-tabla"><thead><tr><th>Cruce</th><th>Sentido</th><th>Acceso · mov.</th><th class="n">Antes</th><th class="n">Después</th><th class="n">Todo el día</th><th>Archivo</th></tr></thead><tbody>${filas}</tbody></table></div>`:'<div class="cr-vacio">No se cambió ningún movimiento.</div>'}
-    ${sinCambio.map(k=>`<div class="cr-aviso info"><i class="fa-solid fa-circle-info"></i><span>Cruce ${k+1} (${crNombre(CR.cruces[k])}) ${k===CR.principal?'es el principal: ':''}no cambia. <button class="cr-link" onclick="crDescargar(${k})">Descargar igual</button></span></div>`).join('')}
-    ${CR.avisos.map(a=>`<div class="cr-aviso"><i class="fa-solid fa-triangle-exclamation"></i><span>${a}</span></div>`).join('')}
+    ${filas?`<div class="cr-tabla-wrap"><table class="cr-tabla"><thead><tr><th>Cruce</th><th>Sentido</th><th>Acceso · mov.</th><th class="n">Antes</th><th class="n">Después</th><th class="n">Todo el día</th><th>Archivo</th></tr></thead><tbody>${filas}</tbody></table></div>`:soloHP?'':'<div class="cr-vacio">No se cambió ningún movimiento.</div>'}
+    ${(soloHP?[]:sinCambio).map(k=>`<div class="cr-aviso info"><i class="fa-solid fa-circle-info"></i><span>Cruce ${k+1} (${crNombre(CR.cruces[k])}) ${k===CR.principal?'es el principal: ':''}no cambia. <button class="cr-link" onclick="crDescargar(${k})">Descargar igual</button></span></div>`).join('')}
+    ${CR.hpFijada?`<div class="cr-aviso info"><i class="fa-solid fa-thumbtack"></i><span>Hora punta fijada en todos los cruces: <b>${CR.hpFijada.join(' · ')}</b>. Al abrir cada archivo, Resultados muestra esa hora (marcada como <b>Fijada</b>); se puede volver a la automática desde ahí.</span></div>`:''}
+    ${CR.avisos.map(a=>`<div class="cr-aviso"><i class="fa-solid fa-triangle-exclamation"></i><span>${a.replace(/^HP: /,'')}</span></div>`).join('')}
     <div class="cr-aviso info"><i class="fa-solid fa-lightbulb"></i><span>Abre cada archivo ajustado en AforoCore y aprieta <b>Calcular HP</b>; al entrar al Editor, el dibujo toma los números nuevos.</span></div>`;
 }
 function crRenderMapa(){
@@ -3068,6 +3095,15 @@ function calcPeatSumH(ii,lados){
 // ══════════════════════════════════════════════════════════════
 function calcularHP(){
   readFormToState();
+  calcularHPestado();
+  autoSave();
+  showPage('resultados');
+  renderResultados();
+  const fijas=(S.hpGlobal||[]).filter(h=>h.fija).length;
+  notify(fijas?`Hora punta calculada (${fijas} turno${fijas>1?'s':''} con hora fijada) <i class="fa-solid fa-check"></i>`:'Hora punta global calculada <i class="fa-solid fa-check"></i>');
+}
+// Cálculo de la hora punta sobre el estado S, sin tocar la pantalla (lo usa también el Corredor)
+function calcularHPestado(){
   const aveh=S.vehiculos.filter(v=>v.ok);
   const accActivos=S.accesos.filter(a=>a.activo);
 
@@ -3086,6 +3122,14 @@ function calcularHP(){
       }
       if(sh>best.val) best={row:ii,val:sh,hora:inter};
     });
+    // Hora punta fijada a mano (por ejemplo, la del corredor): se usa esa hora en vez de la de más vehículos
+    let fija=false;
+    const fx=hpFilaFija(t);
+    if(fx>=0){
+      let sh=0;
+      for(let k=fx-3;k<=fx;k++) accActivos.forEach(acc=>{ sh+=calcTotQ(acc.id,k,acc.movs,aveh); });
+      best={row:fx,val:sh,hora:INTERVALS[fx]}; fija=true;
+    }
     if(best.row<0) return {t,hora:'—',horaInicio:'—',horaFin:'—',row:-1,totSistema:0,ucpSistema:0,fhp:'—'};
 
     // FHP global = SumaHor_HP / (4 * max cuarto en esa hora)
@@ -3110,7 +3154,7 @@ function calcularHP(){
     const horaFin=INTERVALS[best.row].substring(8,13);
     const horaRango=horaInicio+' – '+horaFin;
     return {t, hora:horaRango, horaInicio, horaFin, row:best.row, totSistema:best.val,
-            ucpSistema:ucpSist, fhp:fhp.toFixed(2)};
+            ucpSistema:ucpSist, fhp:fhp.toFixed(2), fija};
   });
 
   // ── HP POR ACCESO usando la HP global del turno
@@ -3164,10 +3208,6 @@ function calcularHP(){
     return {t, hora:horaInicio+' – '+horaFin, sumH:best.val, row:best.row};
   });
 
-  autoSave();
-  showPage('resultados');
-  renderResultados();
-  notify('Hora punta global calculada <i class="fa-solid fa-check"></i>');
 }
 
 function getIntervalTurnoCustom(ii,t){
@@ -3176,6 +3216,31 @@ function getIntervalTurnoCustom(ii,t){
   const ini=S.turnos[t]?.i, fin=S.turnos[t]?.f;
   if(!ini||!fin) return -1;
   return (hora>=ini && hora<fin)?t:-1;
+}
+// Hora punta fija del turno t: fila del último cuarto de la hora; -1 si no hay o si ya no cabe en el turno
+function hpFilaFija(t){
+  const r=S.hpFija&&S.hpFija[t];
+  if(r==null||r==='') return -1;
+  const fila=+r;
+  if(!(fila>=3&&fila<INTERVALS.length)) return -1;
+  for(let k=fila-3;k<=fila;k++) if(getIntervalTurnoCustom(k,t)!==t) return -1;
+  return fila;
+}
+// Horas posibles (de 1 hora, cada 15 min) dentro del turno t, para el selector de Resultados
+function hpVentanasTurno(t){
+  const out=[];
+  for(let ii=3;ii<INTERVALS.length;ii++){
+    let ok=true;
+    for(let k=ii-3;k<=ii;k++) if(getIntervalTurnoCustom(k,t)!==t){ ok=false; break; }
+    if(ok) out.push({row:ii,txt:INTERVALS[ii-3].substring(0,5)+' – '+INTERVALS[ii].substring(8,13)});
+  }
+  return out;
+}
+function setHpFija(t,v){
+  if(!S.hpFija) S.hpFija={};
+  if(v==='') delete S.hpFija[t]; else S.hpFija[t]=+v;
+  markDirty();
+  calcularHP();
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -3207,8 +3272,12 @@ function renderResultados(){
     const hasDat=hpG.totSistema>0;
     html+=`<div style="background:${tColors[t]};border-radius:var(--radius);padding:14px;border:1px solid ${hasDat?tBorder[t]:'var(--border-lt)'}">
       <div style="margin-bottom:6px"><span class="tag ${TURNO_TAG[t]}" style="font-size:10px">${TURNO_NAMES[t]}</span></div>
-      <div style="font-size:12px;color:var(--text-sec)">Hora punta</div>
-      <div style="font-size:13px;font-weight:700;font-family:var(--mono);margin:3px 0 10px">${hpG.hora}</div>
+      <div style="font-size:12px;color:var(--text-sec);display:flex;align-items:center;gap:6px">Hora punta <span class="tag ${hpG.fija?'tag-blue':'tag-gray'}" style="font-size:10px">${hpG.fija?'<i class="fa-solid fa-thumbtack"></i> Fijada':'Automática'}</span></div>
+      <div style="font-size:13px;font-weight:700;font-family:var(--mono);margin:3px 0 6px">${hpG.hora}</div>
+      <select class="hp-fija-sel" title="Deja la hora automática (la de más vehículos) o fija una, por ejemplo la del corredor" onchange="setHpFija(${t},this.value)">
+        <option value="">Automática (la de más vehículos)</option>
+        ${hpVentanasTurno(t).map(w=>`<option value="${w.row}" ${hpG.fija&&w.row===hpG.row?'selected':''}>Fijar ${w.txt}</option>`).join('')}
+      </select>
       <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px">
         <div>
           <div style="font-size:10px;color:var(--text-sec)">Veh. simples</div>
