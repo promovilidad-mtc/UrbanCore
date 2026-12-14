@@ -2656,17 +2656,22 @@ function crFijarHP(){
   const p=CR.principal, nom=k=>`Cruce ${k+1} (${crNombre(CR.cruces[k])})`;
   const hpP=crConS(CR.aj[p],()=>{ calcularHPestado(); return S.hpGlobal.map(h=>({row:h.row,hora:h.hora})); });
   CR.avisos=CR.avisos.filter(a=>!a.startsWith('HP:'));
+  let dib=0;
   CR.aj.forEach((ses,k)=>crConS(ses,()=>{
+    const els=(S.editorState&&S.editorState.elements)||[];
+    if(!S.hpGlobal) calcularHPestado();
+    const tDib=edTurnoDelDibujo(els);   // turno del dibujo con la hora que tenía
     S.hpFija={};
     hpP.forEach((h,t)=>{ if(h.row>=3) S.hpFija[t]=h.row; });
     calcularHPestado();
+    if(tDib!=null&&edValoresATurno(els,tDib)) dib++;
     hpP.forEach((h,t)=>{ if(h.row>=3&&S.turnos[t]?.activo!==false&&!(S.hpGlobal[t]&&S.hpGlobal[t].fija))
       CR.avisos.push(`HP: ${nom(k)}: la hora ${h.hora} no cabe en su turno ${TURNO_NAMES[t]} (revisa el horario del turno en Config); ahí quedó la hora automática.`); });
   }));
   CR.hpFijada=hpP.map((h,t)=>h.row>=3?`${TURNO_NAMES[t]} ${h.hora}`:null).filter(Boolean);
   CR.vista='aj';
   crRender();
-  notify('<i class="fa-solid fa-thumbtack"></i> Hora punta del principal fijada en todos los cruces.',4000);
+  notify(`<i class="fa-solid fa-thumbtack"></i> Hora punta del principal fijada en todos los cruces${dib?` (se actualizó el flujograma de ${dib})`:''}.`,4500);
   document.getElementById('cr-res').scrollIntoView({behavior:'smooth',block:'start'});
 }
 function crRestar(base,resta){
@@ -3237,10 +3242,25 @@ function hpVentanasTurno(t){
   return out;
 }
 function setHpFija(t,v){
+  const tDib=edTurnoDelDibujo();   // turno del dibujo, antes de cambiar la hora
   if(!S.hpFija) S.hpFija={};
   if(v==='') delete S.hpFija[t]; else S.hpFija[t]=+v;
   markDirty();
   calcularHP();
+  if(tDib===t){
+    const n=edValoresATurno(edState.elements,t);
+    if(n){ edSaveStorage(); notify(`<i class="fa-solid fa-rotate"></i> Se actualizaron ${n} valor(es) del flujograma con la nueva hora punta.`,5000); }
+  }
+}
+// Pone en las etiquetas de flujo del dibujo los valores de la hora punta del turno t (no toca las escritas a mano)
+function edValoresATurno(els,t){
+  let n=0;
+  (els||[]).forEach(e=>{
+    if(e.type!=='hpval'||e.valorManual||String(e.movCode).startsWith('PEAT_')) return;
+    const v=edGetHPVal(e.movCode,t)||0;
+    if(e.value!==v){ e.value=v; n++; }
+  });
+  return n;
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -5671,20 +5691,30 @@ function edLoadBg(e){
 function edClearBg(){edState.bgImage=null;edBgImg=new Image();edBgImg.onload=()=>edRender();edSaveStorage();edRender();}
 
 // ── HP VALUES ──
-function edTurnoDelDibujo(){
-  const els=edState.elements.filter(e=>e.type==='hpval'&&!e.valorManual);
+// De qué turno son los números del dibujo. Si no calzan con la hora actual (por ejemplo, porque
+// después se fijó otra hora punta), se prueba con la hora automática, que es con la que se dibujó.
+function edTurnoDelDibujo(lista){
+  const els=(lista||edState.elements).filter(e=>e.type==='hpval'&&!e.valorManual&&!String(e.movCode).startsWith('PEAT_'));
   if(!els.length||!S.hpGlobal) return null;
+  let r=edTurnoDeEls(els);
+  if(S.hpFija&&Object.keys(S.hpFija).length){
+    const g0=S.hpGlobal,h0=S.hp,p0=S.hpPeat,f0=S.hpFija;
+    try{ S.hpFija={}; calcularHPestado(); const r2=edTurnoDeEls(els); if(r2.c>r.c) r=r2; }
+    finally{ S.hpGlobal=g0; S.hp=h0; S.hpPeat=p0; S.hpFija=f0; }
+  }
+  return r.t;
+}
+function edTurnoDeEls(els){
   const sel=parseInt(document.getElementById('ed-turno-sel')?.value||1);
   let mejor=null, cMejor=0, empate=false;
   [0,1,2,3].forEach(t=>{
     const h=S.hpGlobal[t]; if(!h||h.row<0) return;
-    const c=els.filter(e=>edGetHPVal(e.movCode,t)===e.value).length;
+    const c=els.filter(e=>e.value&&edGetHPVal(e.movCode,t)===e.value).length;   // los 0 calzan con cualquier turno: no cuentan
     if(c>cMejor){ mejor=t; cMejor=c; empate=false; }
     else if(c===cMejor&&c>0){ empate=true; if(t===sel) mejor=t; }
   });
-  if(!cMejor) return null;
-  if(empate&&mejor!==sel) return null;   // no se sabe de qué turno es: no se toca
-  return mejor;
+  if(!cMejor||(empate&&mejor!==sel)) return {t:null,c:0};   // no se sabe de qué turno es: no se toca
+  return {t:mejor,c:cMejor};
 }
 function edRefreshHPVals(auto){
   // auto: al abrir el Editor. No toca los valores escritos a mano, guarda un paso de deshacer y avisa.
